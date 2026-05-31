@@ -1,4 +1,4 @@
-# Code Review — TTS Supertonic (MVP)
+# Round 1 — Review khởi tạo (Initial) — TTS Supertonic (MVP)
 
 **Ngày review:** 2026-05-31
 **Phạm vi:** Code khởi tạo do Gemini agent sinh (`app/`, `tests/`, `Dockerfile`, `docker-compose.yml`, `requirements.txt`)

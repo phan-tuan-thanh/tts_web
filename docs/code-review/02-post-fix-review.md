@@ -1,7 +1,7 @@
-# Code Review (Lần 2 — sau khi fix) — TTS Supertonic
+# Round 2 — Review sau khi fix (Post-fix) — TTS Supertonic
 
 **Ngày review:** 2026-05-31
-**Phạm vi:** Rà soát lại sau khi đã fix các issue ở [code-review-issues-20260531.md](./code-review-issues-20260531.md)
+**Phạm vi:** Rà soát lại sau khi đã fix các issue ở [01-initial-review.md](./01-initial-review.md)
 **Phương pháp:** High-effort recall review (đọc toàn bộ `app/`, `tests/`, config; trace các code path đã thay đổi; verify trực tiếp bằng chạy thử)
 **Người review:** Claude Code
 

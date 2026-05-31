@@ -4,7 +4,7 @@ import logging
 import asyncio
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -68,7 +68,14 @@ app.mount("/static", StaticFiles(directory=AUDIO_DIR), name="static")
 async def generate_tts(request: TTSRequest):
     """API sinh ra file âm thanh hoàn chỉnh, hỗ trợ lưu cache."""
     start_time = time.time()
-    
+
+    # 0. Engine NOT_READY (có model nhưng signature chưa cấu hình) -> fail loud
+    if engine.not_ready:
+        raise HTTPException(
+            status_code=503,
+            detail="Engine chưa sẵn sàng phục vụ (real inference chưa cấu hình).",
+        )
+
     # 1. Kiểm tra cache hit
     cached_path = cache.get_cached_audio(
         request.text, request.voice_id, request.speed, request.pitch, request.output_format
@@ -109,12 +116,10 @@ async def generate_tts(request: TTSRequest):
     if request.output_format.lower() == "mp3":
         audio_data = encode_pcm_to_mp3(full_pcm, engine.sample_rate)
         file_ext = "mp3"
-        media_type = "audio/mpeg"
     else:
         # Nếu là wav, ta viết header wav (ở đây giả định wav 16-bit mono 22050Hz)
         audio_data = add_wav_header(full_pcm, engine.sample_rate)
         file_ext = "wav"
-        media_type = "audio/wav"
 
     # 6. Lưu file vào đĩa
     task_id = cache.generate_key(
@@ -144,7 +149,15 @@ async def generate_tts(request: TTSRequest):
 @app.post("/tts/stream", summary="Stream trực tiếp âm thanh dạng chunk MP3")
 async def stream_tts(request: TTSRequest):
     """API streaming MP3 cho thời gian phản hồi byte đầu tiên (TTFB) cực thấp."""
-    
+
+    # 0. Engine NOT_READY -> trả 503 TRƯỚC khi mở StreamingResponse
+    # (không thể đổi status code một khi header 200 đã được gửi đi).
+    if engine.not_ready:
+        raise HTTPException(
+            status_code=503,
+            detail="Engine chưa sẵn sàng phục vụ (real inference chưa cấu hình).",
+        )
+
     # 1. Kiểm tra cache hit
     cached_path = cache.get_cached_audio(
         request.text, request.voice_id, request.speed, request.pitch, "mp3"
@@ -157,7 +170,15 @@ async def stream_tts(request: TTSRequest):
                     yield chunk
         return StreamingResponse(file_iterator(), media_type="audio/mpeg")
 
-    # 2. Định nghĩa generator cho streaming
+    # 2. Xử lý text pipeline và kiểm tra guard chunk rỗng
+    chunks = process_text_to_chunks(request.text)
+    if not chunks:
+        raise HTTPException(
+            status_code=400,
+            detail="Văn bản sau khi chuẩn hóa không hợp lệ",
+        )
+
+    # 3. Định nghĩa generator cho streaming sử dụng chunks đã sinh
     async def gen_streaming():
         import lameenc
         
@@ -169,7 +190,6 @@ async def stream_tts(request: TTSRequest):
         enc.set_quality(2)
         
         accumulated_mp3 = b""
-        chunks = process_text_to_chunks(request.text)
         
         completed = False
         try:
@@ -215,17 +235,24 @@ async def health_check():
     
     # Kiểm tra database
     db_ok = cache.ping()
-        
+
+    # Engine NOT_READY: có model nhưng signature chưa cấu hình -> báo 503 tường minh
+    if engine.not_ready:
+        raise HTTPException(
+            status_code=503,
+            detail="Engine NOT_READY: tìm thấy model nhưng real inference chưa cấu hình.",
+        )
+
     if not write_ok or not db_ok:
         raise HTTPException(
             status_code=503,
             detail=f"Dịch vụ không ổn định. Ghi ổ đĩa: {write_ok}, Kết nối DB: {db_ok}"
         )
-        
+
     return {
         "status": "healthy",
         "engine_mode": "MOCK" if engine.mock_mode else "ONNX",
-        "intra_op_threads": engine.session.get_session_options().intra_op_num_threads if engine.session else INTRA_OP_THREADS
+        "intra_op_threads": engine.intra_op_threads
     }
 
 @app.get("/stats", summary="Lấy thống kê hệ năng của cache và request")

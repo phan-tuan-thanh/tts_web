@@ -46,3 +46,14 @@ def test_process_text_to_chunks():
     for c in chunks:
         assert len(c) <= 50
         assert c.strip() != ""
+
+def test_chunk_long_token():
+    # Test fallback with a token longer than max_len
+    long_sentence = "MộtTừSiêuDàiKhôngKhoảngTrắngVượtQuáGiớiHạn"
+    # len is 42
+    chunks = chunk_long_sentence(long_sentence, max_len=10)
+    assert len(chunks) > 0
+    for c in chunks:
+        assert len(c) <= 10
+    # verify it splits correctly: 10, 10, 10, 10, 2
+    assert chunks == ['MộtTừSiêuD', 'àiKhôngKho', 'ảngTrắngVư', 'ợtQuáGiớiH', 'ạn']

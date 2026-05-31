@@ -103,11 +103,18 @@ def chunk_long_sentence(sentence: str, max_len: int = 150) -> list[str]:
                 chunks.append(current)
             return chunks
 
-    # Fallback cuối cùng: cắt ở khoảng trắng gần nhất
+    # Fallback cuối cùng: cắt ở khoảng trắng gần nhất, hard-split token quá dài
     words = sentence.split()
     chunks = []
     current = ""
     for word in words:
+        # Hard-split nếu bản thân token đã dài hơn max_len
+        while len(word) > max_len:
+            if current:
+                chunks.append(current)
+                current = ""
+            chunks.append(word[:max_len])
+            word = word[max_len:]
         candidate = (current + " " if current else "") + word
         if len(candidate) <= max_len:
             current = candidate
