@@ -1,0 +1,19 @@
+services:
+  tts-api:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      INTRA_OP_THREADS: "4"      # Khớp với limits.cpus ở dưới
+      AUDIO_DIR: /data/audio
+      MODEL_PATH: /app/model/supertonic_model.onnx
+    volumes:
+      - tts_audio_volume:/data/audio  # Giữ file âm thanh & SQLite cache
+    deploy:
+      resources:
+        limits:
+          cpus: "4"              # Giới hạn 4 CPU core tránh quá tải host
+    restart: unless-stopped
+
+volumes:
+  tts_audio_volume:

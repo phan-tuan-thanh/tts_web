@@ -1,0 +1,264 @@
+import os
+import time
+import logging
+import asyncio
+from contextlib import asynccontextmanager
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.config import AUDIO_DIR, INTRA_OP_THREADS
+from app.schemas import TTSRequest, TTSResponse
+from app.engine import SupertonicEngine
+from app.text_pipeline import process_text_to_chunks
+from app.cache import TTSCache
+from app.audio import apply_fade, concatenate_pcm, encode_pcm_to_mp3
+from app.storage import save_audio_file, run_storage_cleanup_job
+
+# Thiết lập logs
+logger = logging.getLogger("tts_main")
+logging.basicConfig(level=logging.INFO)
+
+# Khởi tạo Cache và Engine Singleton
+cache = TTSCache()
+engine = SupertonicEngine()
+
+# Quản lý vòng đời ứng dụng (startup/shutdown)
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Khởi tạo engine (load model ONNX hoặc chạy Mock)
+    await engine.initialize()
+    
+    # Khởi tạo background task dọn dẹp bộ nhớ định kỳ mỗi 24h
+    async def periodic_cleanup():
+        while True:
+            try:
+                run_storage_cleanup_job()
+            except Exception as e:
+                logger.error(f"❌ Lỗi khi dọn dẹp định kỳ: {e}")
+            await asyncio.sleep(24 * 60 * 60)  # Chạy lại sau 24 giờ
+            
+    cleanup_task = asyncio.create_task(periodic_cleanup())
+    yield
+    cleanup_task.cancel()
+
+app = FastAPI(
+    title="TTS Supertonic Web API",
+    description="Hệ thống Text-to-Speech hiệu năng cao tối ưu hóa CPU cho giai đoạn MVP",
+    version="1.0.0",
+    lifespan=lifespan
+)
+
+# CORS Middleware cho trình duyệt
+ALLOWED_ORIGINS = os.environ.get("ALLOWED_ORIGINS", "*").split(",")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=ALLOWED_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["*"],
+)
+
+# Phơi thư mục static để client có thể truy cập file audio tải về
+app.mount("/static", StaticFiles(directory=AUDIO_DIR), name="static")
+
+@app.post("/tts", response_model=TTSResponse, summary="Tải xuống file âm thanh hoàn chỉnh")
+async def generate_tts(request: TTSRequest):
+    """API sinh ra file âm thanh hoàn chỉnh, hỗ trợ lưu cache."""
+    start_time = time.time()
+    
+    # 1. Kiểm tra cache hit
+    cached_path = cache.get_cached_audio(
+        request.text, request.voice_id, request.speed, request.pitch, request.output_format
+    )
+    
+    if cached_path:
+        duration = time.time() - start_time
+        file_name = os.path.basename(cached_path)
+        return TTSResponse(
+            task_id=cache.generate_key(request.text, request.voice_id, request.speed, request.pitch, request.output_format),
+            audio_url=f"/static/{file_name}",
+            rtf=0.0,  # Cache hit thì RTF là 0
+            gen_ms=duration * 1000,
+            cache_hit=True
+        )
+
+    # 2. Xử lý text pipeline
+    chunks = process_text_to_chunks(request.text)
+    if not chunks:
+        raise HTTPException(status_code=400, detail="Văn bản sau khi chuẩn hóa không hợp lệ")
+
+    # 3. Sinh âm thanh tuần tự qua các chunk (Inference)
+    pcm_chunks = []
+    try:
+        for chunk_text in chunks:
+            pcm = await engine.infer(
+                chunk_text, request.voice_id, request.speed, request.pitch
+            )
+            pcm_chunks.append(pcm)
+    except Exception as e:
+        logger.error(f"❌ Lỗi trong quá trình inference: {e}")
+        raise HTTPException(status_code=500, detail=f"Lỗi xử lý âm thanh: {str(e)}")
+
+    # 4. Nối các chunk PCM và áp dụng fade-in/fade-out
+    full_pcm = concatenate_pcm(pcm_chunks, engine.sample_rate)
+    
+    # 5. Mã hóa sang định dạng yêu cầu
+    if request.output_format.lower() == "mp3":
+        audio_data = encode_pcm_to_mp3(full_pcm, engine.sample_rate)
+        file_ext = "mp3"
+        media_type = "audio/mpeg"
+    else:
+        # Nếu là wav, ta viết header wav (ở đây giả định wav 16-bit mono 22050Hz)
+        audio_data = add_wav_header(full_pcm, engine.sample_rate)
+        file_ext = "wav"
+        media_type = "audio/wav"
+
+    # 6. Lưu file vào đĩa
+    task_id = cache.generate_key(
+        request.text, request.voice_id, request.speed, request.pitch, request.output_format
+    )
+    file_name = f"{task_id}.{file_ext}"
+    saved_path = save_audio_file(file_name, audio_data)
+    
+    # 7. Lưu index vào cache
+    cache.set_cached_audio(
+        request.text, request.voice_id, request.speed, request.pitch, request.output_format, saved_path
+    )
+    
+    # Tính toán chỉ số RTF
+    gen_time_sec = time.time() - start_time
+    audio_len_sec = len(full_pcm) / (engine.sample_rate * 2)  # 16-bit mono -> 2 bytes per sample
+    rtf = gen_time_sec / audio_len_sec if audio_len_sec > 0 else 0.0
+
+    return TTSResponse(
+        task_id=task_id,
+        audio_url=f"/static/{file_name}",
+        rtf=round(rtf, 4),
+        gen_ms=round(gen_time_sec * 1000, 2),
+        cache_hit=False
+    )
+
+@app.post("/tts/stream", summary="Stream trực tiếp âm thanh dạng chunk MP3")
+async def stream_tts(request: TTSRequest):
+    """API streaming MP3 cho thời gian phản hồi byte đầu tiên (TTFB) cực thấp."""
+    
+    # 1. Kiểm tra cache hit
+    cached_path = cache.get_cached_audio(
+        request.text, request.voice_id, request.speed, request.pitch, "mp3"
+    )
+    
+    if cached_path:
+        def file_iterator():
+            with open(cached_path, "rb") as f:
+                while chunk := f.read(4096):
+                    yield chunk
+        return StreamingResponse(file_iterator(), media_type="audio/mpeg")
+
+    # 2. Định nghĩa generator cho streaming
+    async def gen_streaming():
+        import lameenc
+        
+        # MỘT encoder persistent xuyên suốt các chunk để chống đứt đoạn
+        enc = lameenc.Encoder()
+        enc.set_in_sample_rate(engine.sample_rate)
+        enc.set_channels(1)
+        enc.set_bit_rate(128)
+        enc.set_quality(2)
+        
+        accumulated_mp3 = b""
+        chunks = process_text_to_chunks(request.text)
+        
+        completed = False
+        try:
+            for chunk_text in chunks:
+                pcm = await engine.infer(
+                    chunk_text, request.voice_id, request.speed, request.pitch
+                )
+                # Áp dụng fade chống click cho chunk PCM
+                pcm_faded = apply_fade(pcm, engine.sample_rate)
+                
+                # Encode sang MP3
+                mp3_chunk = bytes(enc.encode(pcm_faded))
+                accumulated_mp3 += mp3_chunk
+                yield mp3_chunk
+                
+            # Flush bộ đệm encoder
+            flush_chunk = bytes(enc.flush())
+            accumulated_mp3 += flush_chunk
+            yield flush_chunk
+            completed = True
+        finally:
+            if completed:
+                # TEE ghi song song xuống đĩa và lưu vào cache index
+                task_id = cache.generate_key(
+                    request.text, request.voice_id, request.speed, request.pitch, "mp3"
+                )
+                file_name = f"{task_id}.mp3"
+                try:
+                    saved_path = save_audio_file(file_name, accumulated_mp3)
+                    cache.set_cached_audio(
+                        request.text, request.voice_id, request.speed, request.pitch, "mp3", saved_path
+                    )
+                except Exception as e:
+                    logger.error(f"❌ Lỗi khi tự động cache luồng stream: {e}")
+
+    return StreamingResponse(gen_streaming(), media_type="audio/mpeg")
+
+@app.get("/healthz", summary="Kiểm tra trạng thái hệ thống")
+async def health_check():
+    """Kiểm tra sức khỏe dịch vụ, quyền ghi thư mục và kết nối DB."""
+    # Kiểm tra thư mục chứa file
+    write_ok = os.access(AUDIO_DIR, os.W_OK)
+    
+    # Kiểm tra database
+    db_ok = cache.ping()
+        
+    if not write_ok or not db_ok:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Dịch vụ không ổn định. Ghi ổ đĩa: {write_ok}, Kết nối DB: {db_ok}"
+        )
+        
+    return {
+        "status": "healthy",
+        "engine_mode": "MOCK" if engine.mock_mode else "ONNX",
+        "intra_op_threads": engine.session.get_session_options().intra_op_num_threads if engine.session else INTRA_OP_THREADS
+    }
+
+@app.get("/stats", summary="Lấy thống kê hệ năng của cache và request")
+async def get_statistics():
+    """Lấy các metric giám sát cơ bản."""
+    return cache.get_stats()
+
+# Helper function để thêm wav header cho PCM raw
+def add_wav_header(pcm_data: bytes, sample_rate: int = 22050) -> bytes:
+    """Đóng gói dữ liệu PCM thô 16-bit mono thành định dạng WAV tiêu chuẩn."""
+    import struct
+    
+    num_samples = len(pcm_data) // 2
+    bits_per_sample = 16
+    channels = 1
+    
+    byte_rate = sample_rate * channels * bits_per_sample // 8
+    block_align = channels * bits_per_sample // 8
+    
+    header = struct.pack(
+        '<4sI4s4sIHHIIHH4sI',
+        b'RIFF',
+        36 + len(pcm_data),
+        b'WAVE',
+        b'fmt ',
+        16,
+        1,  # PCM format
+        channels,
+        sample_rate,
+        byte_rate,
+        block_align,
+        bits_per_sample,
+        b'data',
+        len(pcm_data)
+    )
+    return header + pcm_data

@@ -1,56 +1,67 @@
 {
   "_description": "Context cố định của dự án + Steering data — cập nhật thủ công hoặc qua init-project",
   "project": {
-    "name": "",
-    "description": "",
-    "version": "",
-    "repository": "",
+    "name": "TTS Supertonic",
+    "description": "Text-to-Speech (TTS) based on Supertonic ONNX for MVP",
+    "version": "1.0.0",
+    "repository": "https://github.com/phan-tuan-thanh/tts_web",
     "team": []
   },
   "tech_stack": {
-    "language": [],
-    "framework": [],
-    "database": [],
-    "infrastructure": [],
-    "package_manager": ""
+    "language": ["Python 3.12"],
+    "framework": ["FastAPI", "Uvicorn", "AnyIO"],
+    "database": ["SQLite (cache metadata)"],
+    "infrastructure": ["Docker", "Docker Compose"],
+    "package_manager": "pip"
   },
   "architecture_patterns": {
-    "folder_structure": "",
-    "design_pattern": "",
-    "state_management": "",
-    "component_pattern": ""
+    "folder_structure": "app/ (FastAPI app), model/ (ONNX model), tests/ (pytest)",
+    "design_pattern": "Singleton for Supertonic Engine (warmup at startup), Dependency Injection",
+    "state_management": "asyncio.Semaphore for concurrency limiting, anyio.to_thread for CPU-bound thread pool execution",
+    "component_pattern": "Modular layers (text_pipeline, cache, engine, storage, audio)"
   },
   "coding_standards": {
-    "naming_convention": "",
-    "formatting_tool": "",
-    "linting_tool": "",
-    "max_file_length": "",
-    "import_order": ""
+    "naming_convention": "snake_case for Python variables/functions, PascalCase for classes",
+    "formatting_tool": "black / autopep8",
+    "linting_tool": "flake8 / pylint",
+    "max_file_length": "500 lines",
+    "import_order": "standard library -> third-party -> local app modules"
   },
   "testing_strategy": {
-    "unit_test_framework": "",
-    "integration_test_framework": "",
-    "e2e_tool": "",
-    "coverage_min": "",
-    "test_naming_convention": ""
+    "unit_test_framework": "pytest",
+    "integration_test_framework": "pytest",
+    "e2e_tool": "curl / browser tests",
+    "coverage_min": "80%",
+    "test_naming_convention": "test_*.py, test_*"
   },
   "api_conventions": {
-    "style": "",
-    "versioning": "",
-    "error_format": "",
-    "auth_method": ""
+    "style": "RESTful API",
+    "versioning": "none (or /v1)",
+    "error_format": "JSON standard HTTP error details (e.g. {'detail': '...' })",
+    "auth_method": "none or basic API key (rate limit by IP/API key)"
   },
   "conventions": {
-    "branch_naming": "",
-    "commit_format": "",
+    "branch_naming": "feature/*, bugfix/*, hotfix/*",
+    "commit_format": "Conventional Commits (e.g., feat:, fix:, chore:, docs:)",
     "pr_template": "",
     "code_review_process": ""
   },
   "environments": {
-    "development": {},
-    "staging": {},
-    "production": {}
+    "development": {
+      "host": "localhost",
+      "port": 8000
+    },
+    "staging": {
+      "host": "staging-server",
+      "port": 8000
+    },
+    "production": {
+      "host": "prod-server",
+      "port": 8000,
+      "cpu_limits": 4,
+      "intra_op_threads": 4
+    }
   },
   "glossary_ref": ".antigravity/memory/glossary.md",
-  "last_updated": ""
+  "last_updated": "2026-05-31"
 }
