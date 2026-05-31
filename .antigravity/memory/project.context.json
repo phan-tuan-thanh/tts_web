@@ -1,0 +1,56 @@
+{
+  "_description": "Context cố định của dự án + Steering data — cập nhật thủ công hoặc qua init-project",
+  "project": {
+    "name": "",
+    "description": "",
+    "version": "",
+    "repository": "",
+    "team": []
+  },
+  "tech_stack": {
+    "language": [],
+    "framework": [],
+    "database": [],
+    "infrastructure": [],
+    "package_manager": ""
+  },
+  "architecture_patterns": {
+    "folder_structure": "",
+    "design_pattern": "",
+    "state_management": "",
+    "component_pattern": ""
+  },
+  "coding_standards": {
+    "naming_convention": "",
+    "formatting_tool": "",
+    "linting_tool": "",
+    "max_file_length": "",
+    "import_order": ""
+  },
+  "testing_strategy": {
+    "unit_test_framework": "",
+    "integration_test_framework": "",
+    "e2e_tool": "",
+    "coverage_min": "",
+    "test_naming_convention": ""
+  },
+  "api_conventions": {
+    "style": "",
+    "versioning": "",
+    "error_format": "",
+    "auth_method": ""
+  },
+  "conventions": {
+    "branch_naming": "",
+    "commit_format": "",
+    "pr_template": "",
+    "code_review_process": ""
+  },
+  "environments": {
+    "development": {},
+    "staging": {},
+    "production": {}
+  },
+  "glossary_ref": ".antigravity/memory/glossary.md",
+  "last_updated": ""
+}
