@@ -1,0 +1,1 @@
+Chào mừng bạn đến với hệ thống Text-to-Speech của Supertonic. Đây là công nghệ tổng hợp giọng nói tiếng Việt tự nhiên và chất lượng cao, tối ưu hóa cho môi trường CPU nhằm phục vụ các ứng dụng thực tế một cách nhanh chóng và hiệu quả. Hệ thống hỗ trợ xử lý luồng (streaming) thời gian thực và quản lý bộ nhớ đệm thông minh. Hy vọng bạn sẽ có những trải nghiệm tuyệt vời.

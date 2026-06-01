@@ -4,7 +4,11 @@ import logging
 import asyncio
 import numpy as np
 import anyio
-from app.config import MODEL_PATH, INTRA_OP_THREADS
+from app.config import (
+    MODEL_DIR, VOICE_DIR, INTRA_OP_THREADS,
+    DEFAULT_LANG, DEFAULT_VOICE, TTS_TOTAL_STEP, SPEED_BASE,
+)
+from app.supertonic import SupertonicTTS
 
 # Setup log
 logger = logging.getLogger("tts_engine")
@@ -16,7 +20,7 @@ class SupertonicEngine:
     # Hằng số ở mức code: bật True KHI và CHỈ KHI _real_infer_sync đã được
     # hiện thực đúng signature thực tế của Supertonic. Dùng để chặn việc deploy
     # nhầm model thật trong khi code inference chưa sẵn sàng.
-    REAL_INFER_READY = False
+    REAL_INFER_READY = True
 
     def __new__(cls, *args, **kwargs):
         if not cls._instance:
@@ -35,8 +39,9 @@ class SupertonicEngine:
         self.mock_mode = True
         self.not_ready = False
         self.intra_op_threads = INTRA_OP_THREADS
+        self.tts = None  # SupertonicTTS (chỉ tạo ở ONNX mode)
         self.semaphore = asyncio.Semaphore(1)  # Giới hạn 1 inference tuần tự trên CPU
-        self.sample_rate = 22050  # 22050Hz mono 16-bit PCM
+        self.sample_rate = 22050  # MOCK: 22050Hz; ONNX: cập nhật theo tts.json (44100)
         self._initialized = True
 
     async def initialize(self):
@@ -46,54 +51,56 @@ class SupertonicEngine:
             if self.session is not None or self.not_ready or not self.mock_mode:
                 return
 
-            # --- Trạng thái MOCK: không có file model -> mock CÓ CHỦ ĐÍCH ---
-            if not os.path.exists(MODEL_PATH):
+            # --- Trạng thái MOCK: không có model -> mock CÓ CHỦ ĐÍCH ---
+            if not SupertonicTTS.required_files_exist(MODEL_DIR):
                 logger.warning(
-                    f"⚠️ Không tìm thấy file model ONNX tại '{MODEL_PATH}'. "
+                    f"⚠️ Không tìm thấy đầy đủ model Supertonic tại '{MODEL_DIR}'. "
                     "Hệ thống sẽ chạy ở chế độ MOCK (giả lập âm thanh PCM)."
                 )
                 self.mock_mode = True
                 self.not_ready = False
                 return
 
-            # --- Trạng thái NOT_READY: có model thật nhưng code chưa sẵn sàng -> fail loud ---
+            # --- Trạng thái NOT_READY: có model nhưng code chưa sẵn sàng -> fail loud ---
             if not self.REAL_INFER_READY:
                 logger.error(
-                    f"❌ Tìm thấy model tại '{MODEL_PATH}' nhưng _real_infer_sync chưa cấu hình "
-                    "signature thực tế. Engine -> NOT_READY (mọi request trả 503). "
-                    "KHÔNG tải ONNX session để tiết kiệm RAM."
+                    f"❌ Tìm thấy model tại '{MODEL_DIR}' nhưng pipeline inference chưa sẵn sàng. "
+                    "Engine -> NOT_READY (mọi request trả 503). KHÔNG tải ONNX session."
                 )
                 self.mock_mode = False
                 self.not_ready = True
                 return
 
-            # --- Trạng thái ONNX: tải model thật + warmup ---
+            # --- Trạng thái ONNX: tải pipeline 4 model Supertonic + warmup ---
             try:
                 import onnxruntime as ort
-                
-                logger.info(f"🚀 Đang tải mô hình ONNX từ '{MODEL_PATH}'...")
+
+                logger.info(f"🚀 Đang tải pipeline Supertonic-3 từ '{MODEL_DIR}'...")
                 opts = ort.SessionOptions()
                 opts.intra_op_num_threads = INTRA_OP_THREADS
                 opts.inter_op_num_threads = 1
                 opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
                 opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
 
-                # Khởi tạo Inference Session
-                self.session = ort.InferenceSession(
-                    MODEL_PATH,
-                    sess_options=opts,
-                    providers=["CPUExecutionProvider"],
+                self.tts = SupertonicTTS(
+                    MODEL_DIR, VOICE_DIR, opts, ["CPUExecutionProvider"]
                 )
+                self.session = self.tts.vocoder_ort  # đánh dấu đã load (dùng cho guard initialize)
+                self.sample_rate = self.tts.sample_rate
                 self.intra_op_threads = INTRA_OP_THREADS
                 self.mock_mode = False
                 self.not_ready = False
-                logger.info("✅ Đã load mô hình ONNX thành công.")
+                logger.info(
+                    f"✅ Đã load Supertonic-3 thành công (sample_rate={self.sample_rate}Hz)."
+                )
 
                 # Chạy warmup
                 await self.warmup()
             except Exception as e:
-                # Có model thật nhưng không tải được -> KHÔNG âm thầm về MOCK (fail loud)
-                logger.error(f"❌ Lỗi khi tải mô hình ONNX: {e}. Engine -> NOT_READY (trả 503).")
+                # Có model nhưng không tải/khởi tạo được -> KHÔNG âm thầm về MOCK (fail loud)
+                logger.error(f"❌ Lỗi khi tải pipeline Supertonic: {e}. Engine -> NOT_READY (trả 503).")
+                self.tts = None
+                self.session = None
                 self.mock_mode = False
                 self.not_ready = True
 
@@ -110,8 +117,14 @@ class SupertonicEngine:
         except Exception as e:
             logger.warning(f"⚠️ Warmup gặp lỗi nhẹ ( signature khác biệt hoặc lỗi inference ): {e}")
 
-    async def infer(self, text: str, voice_id: str, speed: float, pitch: float) -> bytes:
-        """Thực hiện inference tuần tự thông qua Semaphore, chạy trên thread pool."""
+    async def infer(
+        self, text: str, voice_id: str, speed: float, pitch: float, total_step: int = None
+    ) -> bytes:
+        """Thực hiện inference tuần tự thông qua Semaphore, chạy trên thread pool.
+
+        total_step=None -> dùng TTS_TOTAL_STEP (tải file chất lượng cao);
+        truyền số nhỏ hơn (vd STREAM_TOTAL_STEP) cho luồng stream realtime.
+        """
         # NOT_READY: có model nhưng signature chưa cấu hình -> fail loud, không serve mock
         if self.not_ready:
             raise NotImplementedError(
@@ -126,8 +139,15 @@ class SupertonicEngine:
                 )
             else:
                 return await anyio.to_thread.run_sync(
-                    self._real_infer_sync, text, voice_id, speed, pitch
+                    self._real_infer_sync, text, voice_id, speed, pitch, total_step
                 )
+
+    def voice_available(self, voice_id: str) -> bool:
+        """True nếu voice dùng được. MOCK chấp nhận mọi voice; ONNX kiểm tra file tồn tại."""
+        if self.mock_mode or self.tts is None:
+            return True
+        voice = DEFAULT_VOICE if voice_id == "default" else voice_id
+        return self.tts.has_voice(voice)
 
     def _mock_infer_sync(self, text: str, speed: float) -> bytes:
         """Giả lập inference tính toán sinh ra sóng hình sin PCM 16-bit mono."""
@@ -149,15 +169,25 @@ class SupertonicEngine:
         pcm_data = (tone * 32767).astype(np.int16).tobytes()
         return pcm_data
 
-    def _real_infer_sync(self, text: str, voice_id: str, speed: float, pitch: float) -> bytes:
-        """Thực thi inference thực tế trên ONNX Runtime (cần cấu hình khớp signature của Supertonic)."""
-        # TODO khi tích hợp model thật (và bật REAL_INFER_READY = True):
-        #   1. Tokenize/convert text -> input_ids
-        #   2. Chuẩn bị dict inputs: {"input_ids": ..., "speaker_id": ..., "speed": ..., "pitch": ...}
-        #   3. outputs = self.session.run(None, inputs)
-        #   4. Trích mảng numpy PCM 16-bit mono -> return .tobytes()
-        # Không fallback về mock ở đây: nếu tới được đây mà chưa hiện thực thì là lỗi cấu hình.
-        raise NotImplementedError(
-            "Cần hiện thực _real_infer_sync theo signature thực tế của Supertonic "
-            "trước khi bật REAL_INFER_READY = True."
+    def _real_infer_sync(
+        self, text: str, voice_id: str, speed: float, pitch: float, total_step: int = None
+    ) -> bytes:
+        """Tổng hợp giọng thật qua pipeline Supertonic-3, trả PCM 16-bit mono bytes.
+
+        Lưu ý: Supertonic không hỗ trợ điều chỉnh pitch -> tham số pitch bị bỏ qua.
+        """
+        # voice_id="default" -> dùng voice mặc định trong config
+        voice = DEFAULT_VOICE if voice_id == "default" else voice_id
+        # speed thực tế = speed tương đối từ request * hệ số nền (bù duration dài của tiếng Việt)
+        effective_speed = speed * SPEED_BASE
+        steps = total_step if total_step is not None else TTS_TOTAL_STEP
+        wav = self.tts.synthesize(
+            text=text,
+            lang=DEFAULT_LANG,
+            voice_id=voice,
+            speed=effective_speed,
+            total_step=steps,
         )
+        # waveform float32 [-1, 1] -> PCM 16-bit mono
+        pcm16 = (np.clip(wav, -1.0, 1.0) * 32767.0).astype(np.int16)
+        return pcm16.tobytes()

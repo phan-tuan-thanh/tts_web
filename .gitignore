@@ -7,3 +7,5 @@ data/
 *.log
 .coverage
 htmlcov/
+model/
+demo/output.mp3

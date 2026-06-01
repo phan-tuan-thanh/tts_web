@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TTS Supertonic - Premium Demo Client</title>
+    <!-- Google Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg-gradient: linear-gradient(135deg, #0b0f19 0%, #111827 50%, #1e1b4b 100%);
+            --glass-bg: rgba(17, 24, 39, 0.7);
+            --glass-border: rgba(255, 255, 255, 0.08);
+            --accent: hsl(263, 90%, 65%);
+            --accent-glow: rgba(139, 92, 246, 0.3);
+            --accent-hover: hsl(263, 95%, 70%);
+            --text-main: #f3f4f6;
+            --text-muted: #9ca3af;
+            --success: #10b981;
+            --warning: #f59e0b;
+            --error: #ef4444;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            font-family: 'Outfit', sans-serif;
+            background: var(--bg-gradient);
+            color: var(--text-main);
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 2rem 1rem;
+            overflow-x: hidden;
+        }
+
+        .container {
+            width: 100%;
+            max-width: 800px;
+            background: var(--glass-bg);
+            backdrop-filter: blur(20px);
+            -webkit-backdrop-filter: blur(20px);
+            border: 1px solid var(--glass-border);
+            border-radius: 24px;
+            padding: 2.5rem;
+            box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
+            animation: fadeIn 0.8s ease-out;
+        }
+
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(20px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        header {
+            margin-bottom: 2rem;
+            text-align: center;
+        }
+
+        header h1 {
+            font-size: 2.5rem;
+            font-weight: 700;
+            background: linear-gradient(to right, #a78bfa, #ec4899);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            margin-bottom: 0.5rem;
+        }
+
+        header p {
+            color: var(--text-muted);
+            font-size: 1.1rem;
+        }
+
+        .main-grid {
+            display: grid;
+            grid-template-columns: 1fr;
+            gap: 1.8rem;
+        }
+
+        .form-group {
+            display: flex;
+            flex-direction: column;
+            gap: 0.6rem;
+        }
+
+        label {
+            font-size: 0.95rem;
+            font-weight: 500;
+            color: var(--text-muted);
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+        }
+
+        textarea {
+            width: 100%;
+            height: 120px;
+            background: rgba(10, 10, 15, 0.4);
+            border: 1px solid var(--glass-border);
+            border-radius: 12px;
+            padding: 1rem;
+            color: var(--text-main);
+            font-family: inherit;
+            font-size: 1.05rem;
+            resize: none;
+            transition: all 0.3s ease;
+        }
+
+        textarea:focus {
+            outline: none;
+            border-color: var(--accent);
+            box-shadow: 0 0 0 3px var(--accent-glow);
+        }
+
+        .controls-row {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+            gap: 1.5rem;
+        }
+
+        select {
+            width: 100%;
+            background: rgba(10, 10, 15, 0.4);
+            border: 1px solid var(--glass-border);
+            border-radius: 12px;
+            padding: 0.8rem 1rem;
+            color: var(--text-main);
+            font-family: inherit;
+            font-size: 1rem;
+            outline: none;
+            cursor: pointer;
+            transition: all 0.3s ease;
+        }
+
+        select:focus {
+            border-color: var(--accent);
+        }
+
+        .slider-container {
+            display: flex;
+            flex-direction: column;
+            gap: 0.5rem;
+        }
+
+        .slider-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .slider-value {
+            font-weight: 600;
+            color: var(--accent);
+        }
+
+        input[type="range"] {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 100%;
+            height: 6px;
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 3px;
+            outline: none;
+        }
+
+        input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 18px;
+            height: 18px;
+            border-radius: 50%;
+            background: var(--accent);
+            cursor: pointer;
+            box-shadow: 0 0 10px var(--accent);
+            transition: transform 0.1s ease;
+        }
+
+        input[type="range"]::-webkit-slider-thumb:hover {
+            transform: scale(1.2);
+        }
+
+        .actions {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 1rem;
+            margin-top: 1rem;
+        }
+
+        button {
+            padding: 1rem 2rem;
+            border: none;
+            border-radius: 12px;
+            font-family: inherit;
+            font-size: 1.05rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            gap: 0.5rem;
+        }
+
+        .btn-primary {
+            background: var(--accent);
+            color: white;
+            box-shadow: 0 4px 14px var(--accent-glow);
+        }
+
+        .btn-primary:hover {
+            background: var(--accent-hover);
+            transform: translateY(-2px);
+            box-shadow: 0 6px 20px var(--accent-glow);
+        }
+
+        .btn-secondary {
+            background: rgba(255, 255, 255, 0.05);
+            color: var(--text-main);
+            border: 1px solid var(--glass-border);
+        }
+
+        .btn-secondary:hover {
+            background: rgba(255, 255, 255, 0.1);
+            transform: translateY(-2px);
+        }
+
+        button:active {
+            transform: translateY(0);
+        }
+
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+            transform: none !important;
+        }
+
+        .spinner {
+            border: 3px solid rgba(255, 255, 255, 0.3);
+            border-radius: 50%;
+            border-top: 3px solid white;
+            width: 18px;
+            height: 18px;
+            animation: spin 1s linear infinite;
+            display: none;
+        }
+
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+
+        /* custom audio player section */
+        .player-card {
+            background: rgba(255, 255, 255, 0.02);
+            border: 1px solid var(--glass-border);
+            border-radius: 16px;
+            padding: 1.5rem;
+            display: flex;
+            flex-direction: column;
+            gap: 1rem;
+            align-items: center;
+            margin-top: 1.5rem;
+        }
+
+        audio {
+            width: 100%;
+            height: 48px;
+            outline: none;
+        }
+
+        /* Performance dashboard */
+        .metrics {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 1rem;
+            margin-top: 0.5rem;
+            width: 100%;
+        }
+
+        .metric-card {
+            background: rgba(255, 255, 255, 0.01);
+            border: 1px solid var(--glass-border);
+            border-radius: 12px;
+            padding: 1rem;
+            text-align: center;
+            transition: all 0.3s ease;
+        }
+
+        .metric-card:hover {
+            border-color: rgba(255, 255, 255, 0.15);
+            background: rgba(255, 255, 255, 0.02);
+        }
+
+        .metric-title {
+            font-size: 0.8rem;
+            color: var(--text-muted);
+            text-transform: uppercase;
+            margin-bottom: 0.3rem;
+            letter-spacing: 0.03em;
+        }
+
+        .metric-value {
+            font-size: 1.4rem;
+            font-weight: 700;
+            color: var(--text-main);
+        }
+
+        .metric-value.hit-yes { color: var(--success); }
+        .metric-value.hit-no { color: var(--warning); }
+
+        .status-message {
+            font-size: 0.95rem;
+            padding: 0.8rem 1rem;
+            border-radius: 8px;
+            text-align: center;
+            width: 100%;
+            display: none;
+        }
+
+        .status-message.error {
+            background: rgba(239, 68, 68, 0.15);
+            color: #fca5a5;
+            border: 1px solid rgba(239, 68, 68, 0.2);
+            display: block;
+        }
+
+        .status-message.info {
+            background: rgba(139, 92, 246, 0.15);
+            color: #ddd6fe;
+            border: 1px solid rgba(139, 92, 246, 0.2);
+            display: block;
+        }
+
+        @media (max-width: 600px) {
+            .container { padding: 1.5rem; }
+            header h1 { font-size: 2rem; }
+            .actions { grid-template-columns: 1fr; }
+            .metrics { grid-template-columns: 1fr; }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>Supertonic TTS</h1>
+            <p>Hệ thống Text-to-Speech hiệu năng cao tối ưu hóa CPU</p>
+        </header>
+
+        <main class="main-grid">
+            <!-- Text area input -->
+            <div class="form-group">
+                <label for="text-input">Văn bản cần chuyển đổi</label>
+                <textarea id="text-input" placeholder="Nhập văn bản tiếng Việt của bạn ở đây... ví dụ: Xin chào, đây là dự án kiểm thử hệ thống tổng hợp giọng nói chất lượng cao Supertonic."></textarea>
+            </div>
+
+            <!-- Parameters Grid -->
+            <div class="controls-row">
+                <div class="form-group">
+                    <label for="voice-select">Giọng đọc</label>
+                    <select id="voice-select">
+                        <option value="default">Mặc định (F1 - Nữ)</option>
+                        <option value="F1">Nữ 1 (F1)</option>
+                        <option value="F2">Nữ 2 (F2)</option>
+                        <option value="F3">Nữ 3 (F3)</option>
+                        <option value="F4">Nữ 4 (F4)</option>
+                        <option value="F5">Nữ 5 (F5)</option>
+                        <option value="M1">Nam 1 (M1)</option>
+                        <option value="M2">Nam 2 (M2)</option>
+                        <option value="M3">Nam 3 (M3)</option>
+                        <option value="M4">Nam 4 (M4)</option>
+                        <option value="M5">Nam 5 (M5)</option>
+                    </select>
+                </div>
+
+                <div class="form-group">
+                    <label for="format-select">Định dạng</label>
+                    <select id="format-select">
+                        <option value="mp3">MP3 Audio</option>
+                        <option value="wav">WAV Lossless</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="controls-row">
+                <!-- Speed control -->
+                <div class="slider-container">
+                    <div class="slider-header">
+                        <label for="speed-range">Tốc độ nói</label>
+                        <span id="speed-val" class="slider-value">1.0x</span>
+                    </div>
+                    <input type="range" id="speed-range" min="0.5" max="2.0" step="0.1" value="1.0">
+                </div>
+
+                <!-- Pitch control -->
+                <div class="slider-container">
+                    <div class="slider-header">
+                        <label for="pitch-range">Cao độ nói</label>
+                        <span id="pitch-val" class="slider-value">1.0x</span>
+                    </div>
+                    <input type="range" id="pitch-range" min="0.5" max="1.5" step="0.1" value="1.0">
+                </div>
+            </div>
+
+            <!-- Actions buttons -->
+            <div class="actions">
+                <button id="btn-generate" class="btn-primary">
+                    <div class="spinner" id="spinner-gen"></div>
+                    <span>Tải Audio (POST /tts)</span>
+                </button>
+                <button id="btn-stream" class="btn-secondary">
+                    <div class="spinner" id="spinner-stream"></div>
+                    <span>Stream trực tiếp</span>
+                </button>
+            </div>
+
+            <!-- Error message container -->
+            <div id="status-box" class="status-message"></div>
+
+            <!-- Custom Audio player card -->
+            <div class="player-card">
+                <audio id="audio-player" controls></audio>
+                
+                <!-- Performance metrics -->
+                <div class="metrics">
+                    <div class="metric-card">
+                        <div class="metric-title">RTF (Real-Time Factor)</div>
+                        <div id="metric-rtf" class="metric-value">-</div>
+                    </div>
+                    <div class="metric-card">
+                        <div class="metric-title">Thời gian sinh</div>
+                        <div id="metric-gen-ms" class="metric-value">-</div>
+                    </div>
+                    <div class="metric-card">
+                        <div class="metric-title">Cache Hit</div>
+                        <div id="metric-cache" class="metric-value">-</div>
+                    </div>
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <!-- Script import -->
+    <script src="script.js"></script>
+</body>
+</html>

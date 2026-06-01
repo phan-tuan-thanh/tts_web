@@ -3,12 +3,12 @@ import time
 import logging
 import asyncio
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.config import AUDIO_DIR, INTRA_OP_THREADS
+from app.config import AUDIO_DIR, INTRA_OP_THREADS, STREAM_TOTAL_STEP
 from app.schemas import TTSRequest, TTSResponse
 from app.engine import SupertonicEngine
 from app.text_pipeline import process_text_to_chunks
@@ -64,6 +64,16 @@ app.add_middleware(
 # Phơi thư mục static để client có thể truy cập file audio tải về
 app.mount("/static", StaticFiles(directory=AUDIO_DIR), name="static")
 
+# Phơi thư mục demo để client truy cập giao diện kiểm thử.
+# Dùng đường dẫn TUYỆT ĐỐI (theo vị trí file) để không phụ thuộc cwd khi chạy uvicorn,
+# và CHỈ mount khi thư mục tồn tại (Docker image không copy demo/ -> tránh crash khi khởi động).
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEMO_DIR = os.path.join(BASE_DIR, "demo")
+if os.path.isdir(DEMO_DIR):
+    app.mount("/demo", StaticFiles(directory=DEMO_DIR, html=True), name="demo")
+else:
+    logger.warning(f"⚠️ Không tìm thấy thư mục demo tại '{DEMO_DIR}', bỏ qua mount /demo.")
+
 @app.post("/tts", response_model=TTSResponse, summary="Tải xuống file âm thanh hoàn chỉnh")
 async def generate_tts(request: TTSRequest):
     """API sinh ra file âm thanh hoàn chỉnh, hỗ trợ lưu cache."""
@@ -74,6 +84,12 @@ async def generate_tts(request: TTSRequest):
         raise HTTPException(
             status_code=503,
             detail="Engine chưa sẵn sàng phục vụ (real inference chưa cấu hình).",
+        )
+
+    # 0b. Voice không tồn tại -> 400 rõ ràng (tránh 500 giữa chừng)
+    if not engine.voice_available(request.voice_id):
+        raise HTTPException(
+            status_code=400, detail=f"Giọng đọc '{request.voice_id}' không tồn tại."
         )
 
     # 1. Kiểm tra cache hit
@@ -146,23 +162,29 @@ async def generate_tts(request: TTSRequest):
         cache_hit=False
     )
 
-@app.post("/tts/stream", summary="Stream trực tiếp âm thanh dạng chunk MP3")
-async def stream_tts(request: TTSRequest):
-    """API streaming MP3 cho thời gian phản hồi byte đầu tiên (TTFB) cực thấp."""
+def _build_stream_response(request: TTSRequest) -> StreamingResponse:
+    """Tạo StreamingResponse MP3 phát dần theo từng chunk (dùng chung cho GET & POST).
 
+    Dùng STREAM_TOTAL_STEP (ít bước hơn /tts) để RTF gần realtime, giảm khựng khi phát.
+    """
     # 0. Engine NOT_READY -> trả 503 TRƯỚC khi mở StreamingResponse
-    # (không thể đổi status code một khi header 200 đã được gửi đi).
     if engine.not_ready:
         raise HTTPException(
             status_code=503,
             detail="Engine chưa sẵn sàng phục vụ (real inference chưa cấu hình).",
         )
 
-    # 1. Kiểm tra cache hit
+    # 0b. Voice không tồn tại -> 400 rõ ràng (trước khi mở stream)
+    if not engine.voice_available(request.voice_id):
+        raise HTTPException(
+            status_code=400, detail=f"Giọng đọc '{request.voice_id}' không tồn tại."
+        )
+
+    # 1. Cache hit (key kèm STREAM_TOTAL_STEP nên không lẫn với bản tải /tts)
     cached_path = cache.get_cached_audio(
-        request.text, request.voice_id, request.speed, request.pitch, "mp3"
+        request.text, request.voice_id, request.speed, request.pitch, "mp3",
+        total_step=STREAM_TOTAL_STEP,
     )
-    
     if cached_path:
         def file_iterator():
             with open(cached_path, "rb") as f:
@@ -170,62 +192,74 @@ async def stream_tts(request: TTSRequest):
                     yield chunk
         return StreamingResponse(file_iterator(), media_type="audio/mpeg")
 
-    # 2. Xử lý text pipeline và kiểm tra guard chunk rỗng
+    # 2. Tách chunk + guard rỗng (raise 400 TRƯỚC khi mở stream)
     chunks = process_text_to_chunks(request.text)
     if not chunks:
-        raise HTTPException(
-            status_code=400,
-            detail="Văn bản sau khi chuẩn hóa không hợp lệ",
-        )
+        raise HTTPException(status_code=400, detail="Văn bản sau khi chuẩn hóa không hợp lệ")
 
-    # 3. Định nghĩa generator cho streaming sử dụng chunks đã sinh
+    # 3. Generator phát dần từng chunk MP3
     async def gen_streaming():
         import lameenc
-        
-        # MỘT encoder persistent xuyên suốt các chunk để chống đứt đoạn
         enc = lameenc.Encoder()
         enc.set_in_sample_rate(engine.sample_rate)
         enc.set_channels(1)
         enc.set_bit_rate(128)
         enc.set_quality(2)
-        
+
         accumulated_mp3 = b""
-        
         completed = False
         try:
             for chunk_text in chunks:
                 pcm = await engine.infer(
-                    chunk_text, request.voice_id, request.speed, request.pitch
+                    chunk_text, request.voice_id, request.speed, request.pitch,
+                    total_step=STREAM_TOTAL_STEP,
                 )
-                # Áp dụng fade chống click cho chunk PCM
                 pcm_faded = apply_fade(pcm, engine.sample_rate)
-                
-                # Encode sang MP3
                 mp3_chunk = bytes(enc.encode(pcm_faded))
                 accumulated_mp3 += mp3_chunk
                 yield mp3_chunk
-                
-            # Flush bộ đệm encoder
+
             flush_chunk = bytes(enc.flush())
             accumulated_mp3 += flush_chunk
             yield flush_chunk
             completed = True
         finally:
+            # Chỉ cache khi stream trọn vẹn (tránh cache file dở khi client ngắt)
             if completed:
-                # TEE ghi song song xuống đĩa và lưu vào cache index
                 task_id = cache.generate_key(
-                    request.text, request.voice_id, request.speed, request.pitch, "mp3"
+                    request.text, request.voice_id, request.speed, request.pitch, "mp3",
+                    total_step=STREAM_TOTAL_STEP,
                 )
-                file_name = f"{task_id}.mp3"
                 try:
-                    saved_path = save_audio_file(file_name, accumulated_mp3)
+                    saved_path = save_audio_file(f"{task_id}.mp3", accumulated_mp3)
                     cache.set_cached_audio(
-                        request.text, request.voice_id, request.speed, request.pitch, "mp3", saved_path
+                        request.text, request.voice_id, request.speed, request.pitch, "mp3",
+                        saved_path, total_step=STREAM_TOTAL_STEP,
                     )
                 except Exception as e:
                     logger.error(f"❌ Lỗi khi tự động cache luồng stream: {e}")
 
     return StreamingResponse(gen_streaming(), media_type="audio/mpeg")
+
+
+@app.post("/tts/stream", summary="Stream MP3 (POST, dùng cho API/script)")
+async def stream_tts(request: TTSRequest):
+    """API streaming MP3 cho TTFB thấp (gọi bằng POST + JSON body)."""
+    return _build_stream_response(request)
+
+
+@app.get("/tts/stream", summary="Stream MP3 (GET, để <audio> phát native dần)")
+async def stream_tts_get(
+    text: str = Query(..., description="Văn bản cần đọc"),
+    voice_id: str = Query("default"),
+    speed: float = Query(1.0, ge=0.5, le=2.0),
+    pitch: float = Query(1.0, ge=0.5, le=1.5),
+):
+    """Bản GET để gán thẳng vào <audio src> — trình duyệt tự decode & phát dần."""
+    request = TTSRequest(
+        text=text, voice_id=voice_id, speed=speed, pitch=pitch, output_format="mp3"
+    )
+    return _build_stream_response(request)
 
 @app.get("/healthz", summary="Kiểm tra trạng thái hệ thống")
 async def health_check():

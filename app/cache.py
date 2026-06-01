@@ -3,7 +3,7 @@ import hashlib
 import sqlite3
 import time
 import logging
-from app.config import CACHE_DB_PATH
+from app.config import CACHE_DB_PATH, TTS_TOTAL_STEP
 from app.text_pipeline import normalize_text
 
 logger = logging.getLogger("tts_cache")
@@ -48,16 +48,22 @@ class TTSCache:
             return False
 
     def generate_key(
-        self, text: str, voice_id: str, speed: float, pitch: float, output_format: str
+        self, text: str, voice_id: str, speed: float, pitch: float, output_format: str,
+        total_step: int = None,
     ) -> str:
-        """Sinh mã SHA-256 duy nhất dựa trên các tham số đầu vào đã được chuẩn hóa."""
+        """Sinh mã SHA-256 duy nhất dựa trên các tham số đầu vào đã được chuẩn hóa.
+
+        total_step được đưa vào key để bản stream (ít bước) và bản tải file (nhiều bước)
+        KHÔNG dùng chung cache (vì âm thanh khác nhau).
+        """
         # 1. Chuẩn hóa văn bản sang NFC trước khi hash
         normalized_text = normalize_text(text)
-        
+        step = total_step if total_step is not None else TTS_TOTAL_STEP
+
         # 2. Tạo chuỗi cấu hình đồng nhất
         config_str = (
             f"text={normalized_text}|voice={voice_id}|"
-            f"speed={speed:.2f}|pitch={pitch:.2f}|format={output_format}"
+            f"speed={speed:.2f}|pitch={pitch:.2f}|format={output_format}|step={step}"
         )
         
         # 3. Hash SHA-256
@@ -66,10 +72,11 @@ class TTSCache:
         return hasher.hexdigest()
 
     def get_cached_audio(
-        self, text: str, voice_id: str, speed: float, pitch: float, output_format: str
+        self, text: str, voice_id: str, speed: float, pitch: float, output_format: str,
+        total_step: int = None,
     ) -> str | None:
         """Kiểm tra cache hit và trả về đường dẫn file âm thanh nếu có."""
-        key = self.generate_key(text, voice_id, speed, pitch, output_format)
+        key = self.generate_key(text, voice_id, speed, pitch, output_format, total_step)
         try:
             conn = sqlite3.connect(self.db_path)
             cursor = conn.cursor()
@@ -113,9 +120,10 @@ class TTSCache:
         pitch: float,
         output_format: str,
         file_path: str,
+        total_step: int = None,
     ):
         """Lưu đường dẫn file âm thanh vào index cache."""
-        key = self.generate_key(text, voice_id, speed, pitch, output_format)
+        key = self.generate_key(text, voice_id, speed, pitch, output_format, total_step)
         now = time.time()
         try:
             conn = sqlite3.connect(self.db_path)
